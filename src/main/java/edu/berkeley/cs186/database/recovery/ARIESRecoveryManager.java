@@ -92,8 +92,14 @@ public class ARIESRecoveryManager implements RecoveryManager {
      */
     @Override
     public long commit(long transNum) {
-        // TODO(proj5): implement
-        return -1L;
+        TransactionTableEntry entry = transactionTable.get(transNum);
+        assert (entry != null);
+        LogRecord rec = new CommitTransactionLogRecord(transNum, entry.lastLSN);
+        long lsn = logManager.appendToLog(rec);
+        entry.lastLSN = lsn;
+        entry.transaction.setStatus(Transaction.Status.COMMITTING);
+        logManager.flushToLSN(lsn);
+        return lsn;
     }
 
     /**
@@ -108,8 +114,13 @@ public class ARIESRecoveryManager implements RecoveryManager {
      */
     @Override
     public long abort(long transNum) {
-        // TODO(proj5): implement
-        return -1L;
+        TransactionTableEntry entry = transactionTable.get(transNum);
+        assert (entry != null);
+        LogRecord rec = new AbortTransactionLogRecord(transNum, entry.lastLSN);
+        long lsn = logManager.appendToLog(rec);
+        entry.lastLSN = lsn;
+        entry.transaction.setStatus(Transaction.Status.ABORTING);
+        return lsn;
     }
 
     /**
@@ -126,8 +137,17 @@ public class ARIESRecoveryManager implements RecoveryManager {
      */
     @Override
     public long end(long transNum) {
-        // TODO(proj5): implement
-        return -1L;
+        TransactionTableEntry entry = transactionTable.get(transNum);
+        assert (entry != null);
+        if (entry.transaction.getStatus() == Transaction.Status.ABORTING) {
+            rollbackToLSN(transNum, 0L);
+        }
+        LogRecord rec = new EndTransactionLogRecord(transNum, entry.lastLSN);
+        long lsn = logManager.appendToLog(rec);
+        entry.lastLSN = lsn;
+        entry.transaction.setStatus(Transaction.Status.COMPLETE);
+        transactionTable.remove(transNum);
+        return lsn;
     }
 
     /**
@@ -154,7 +174,16 @@ public class ARIESRecoveryManager implements RecoveryManager {
         // Small optimization: if the last record is a CLR we can start rolling
         // back from the next record that hasn't yet been undone.
         long currentLSN = lastRecord.getUndoNextLSN().orElse(lastRecordLSN);
-        // TODO(proj5) implement the rollback logic described above
+        while (currentLSN > LSN) {
+            LogRecord rec = logManager.fetchLogRecord(currentLSN);
+            if (rec.isUndoable()) {
+                LogRecord clr = rec.undo(transactionEntry.lastLSN);
+                long clrLSN = logManager.appendToLog(clr);
+                transactionEntry.lastLSN = clrLSN;
+                clr.redo(this, diskSpaceManager, bufferManager);
+            }
+            currentLSN = rec.getUndoNextLSN().orElse(rec.getPrevLSN().orElse(0L));
+        }
     }
 
     /**
@@ -204,8 +233,13 @@ public class ARIESRecoveryManager implements RecoveryManager {
                              byte[] after) {
         assert (before.length == after.length);
         assert (before.length <= BufferManager.EFFECTIVE_PAGE_SIZE / 2);
-        // TODO(proj5): implement
-        return -1L;
+        TransactionTableEntry entry = transactionTable.get(transNum);
+        assert (entry != null);
+        LogRecord rec = new UpdatePageLogRecord(transNum, pageNum, entry.lastLSN, pageOffset, before, after);
+        long lsn = logManager.appendToLog(rec);
+        entry.lastLSN = lsn;
+        dirtyPage(pageNum, lsn);
+        return lsn;
     }
 
     /**
@@ -379,9 +413,7 @@ public class ARIESRecoveryManager implements RecoveryManager {
 
         // All of the transaction's changes strictly after the record at LSN should be undone.
         long savepointLSN = transactionEntry.getSavepoint(name);
-
-        // TODO(proj5): implement
-        return;
+        rollbackToLSN(transNum, savepointLSN);
     }
 
     /**
@@ -407,7 +439,22 @@ public class ARIESRecoveryManager implements RecoveryManager {
         Map<Long, Long> chkptDPT = new HashMap<>();
         Map<Long, Pair<Transaction.Status, Long>> chkptTxnTable = new HashMap<>();
 
-        // TODO(proj5): generate end checkpoint record(s) for DPT and transaction table
+        for (Map.Entry<Long, Long> entry : dirtyPageTable.entrySet()) {
+            if (!EndCheckpointLogRecord.fitsInOneRecord(chkptDPT.size() + 1, chkptTxnTable.size())) {
+                logManager.appendToLog(new EndCheckpointLogRecord(chkptDPT, chkptTxnTable));
+                chkptDPT = new HashMap<>();
+            }
+            chkptDPT.put(entry.getKey(), entry.getValue());
+        }
+        for (Map.Entry<Long, TransactionTableEntry> entry : transactionTable.entrySet()) {
+            if (!EndCheckpointLogRecord.fitsInOneRecord(chkptDPT.size(), chkptTxnTable.size() + 1)) {
+                logManager.appendToLog(new EndCheckpointLogRecord(chkptDPT, chkptTxnTable));
+                chkptDPT = new HashMap<>();
+                chkptTxnTable = new HashMap<>();
+            }
+            chkptTxnTable.put(entry.getKey(),
+                    new Pair<>(entry.getValue().transaction.getStatus(), entry.getValue().lastLSN));
+        }
 
         // Last end checkpoint record
         LogRecord endRecord = new EndCheckpointLogRecord(chkptDPT, chkptTxnTable);
@@ -519,8 +566,74 @@ public class ARIESRecoveryManager implements RecoveryManager {
         long LSN = masterRecord.lastCheckpointLSN;
         // Set of transactions that have completed
         Set<Long> endedTransactions = new HashSet<>();
-        // TODO(proj5): implement
-        return;
+        Iterator<LogRecord> iter = logManager.scanFrom(LSN);
+        while (iter.hasNext()) {
+            LogRecord r = iter.next();
+            if (r.getTransNum().isPresent()) {
+                long txNum = r.getTransNum().get();
+                if (!transactionTable.containsKey(txNum)) {
+                    startTransaction(newTransaction.apply(txNum));
+                }
+                TransactionTableEntry entry = transactionTable.get(txNum);
+                entry.lastLSN = r.getLSN();
+                if (r.getType() == LogType.COMMIT_TRANSACTION) {
+                    entry.transaction.setStatus(Transaction.Status.COMMITTING);
+                } else if (r.getType() == LogType.ABORT_TRANSACTION) {
+                    entry.transaction.setStatus(Transaction.Status.RECOVERY_ABORTING);
+                } else if (r.getType() == LogType.END_TRANSACTION) {
+                    entry.transaction.cleanup();
+                    entry.transaction.setStatus(Transaction.Status.COMPLETE);
+                    transactionTable.remove(txNum);
+                    endedTransactions.add(txNum);
+                }
+            }
+            if (r.getPageNum().isPresent()) {
+                long pageNum = r.getPageNum().get();
+                LogType t = r.getType();
+                if (t == LogType.UPDATE_PAGE || t == LogType.UNDO_UPDATE_PAGE) {
+                    dirtyPage(pageNum, r.getLSN());
+                } else if (t == LogType.FREE_PAGE || t == LogType.UNDO_ALLOC_PAGE) {
+                    dirtyPageTable.remove(pageNum);
+                }
+            }
+            if (r.getType() == LogType.END_CHECKPOINT) {
+                dirtyPageTable.putAll(r.getDirtyPageTable());
+                for (Map.Entry<Long, Pair<Transaction.Status, Long>> e : r.getTransactionTable().entrySet()) {
+                    long txNum = e.getKey();
+                    if (endedTransactions.contains(txNum)) continue;
+                    if (!transactionTable.containsKey(txNum)) {
+                        startTransaction(newTransaction.apply(txNum));
+                    }
+                    TransactionTableEntry entry = transactionTable.get(txNum);
+                    entry.lastLSN = Math.max(entry.lastLSN, e.getValue().getSecond());
+                    Transaction.Status curSt = entry.transaction.getStatus();
+                    Transaction.Status chkSt = e.getValue().getFirst();
+                    if (chkSt == Transaction.Status.ABORTING) {
+                        chkSt = Transaction.Status.RECOVERY_ABORTING;
+                    }
+                    if ((curSt == Transaction.Status.RUNNING && chkSt != Transaction.Status.RUNNING)
+                            || ((curSt == Transaction.Status.COMMITTING || curSt == Transaction.Status.RECOVERY_ABORTING)
+                            && chkSt == Transaction.Status.COMPLETE)) {
+                        entry.transaction.setStatus(chkSt);
+                    }
+                }
+            }
+        }
+        for (long txNum : new ArrayList<>(transactionTable.keySet())) {
+            TransactionTableEntry entry = transactionTable.get(txNum);
+            Transaction.Status st = entry.transaction.getStatus();
+            if (st == Transaction.Status.COMMITTING) {
+                entry.transaction.cleanup();
+                entry.transaction.setStatus(Transaction.Status.COMPLETE);
+                transactionTable.remove(txNum);
+                LogRecord endRec = new EndTransactionLogRecord(txNum, entry.lastLSN);
+                entry.lastLSN = logManager.appendToLog(endRec);
+            } else if (st == Transaction.Status.RUNNING) {
+                entry.transaction.setStatus(Transaction.Status.RECOVERY_ABORTING);
+                LogRecord abortRec = new AbortTransactionLogRecord(txNum, entry.lastLSN);
+                entry.lastLSN = logManager.appendToLog(abortRec);
+            }
+        }
     }
 
     /**
@@ -536,8 +649,32 @@ public class ARIESRecoveryManager implements RecoveryManager {
      *   the pageLSN is checked, and the record is redone if needed.
      */
     void restartRedo() {
-        // TODO(proj5): implement
-        return;
+        if (dirtyPageTable.isEmpty()) return;
+        long minRecLSN = Collections.min(dirtyPageTable.values());
+        Iterator<LogRecord> iter = logManager.scanFrom(minRecLSN);
+        while (iter.hasNext()) {
+            LogRecord r = iter.next();
+            if (!r.isRedoable()) continue;
+            LogType t = r.getType();
+            if (t == LogType.ALLOC_PART || t == LogType.UNDO_ALLOC_PART
+                    || t == LogType.FREE_PART || t == LogType.UNDO_FREE_PART
+                    || t == LogType.ALLOC_PAGE || t == LogType.UNDO_FREE_PAGE) {
+                r.redo(this, diskSpaceManager, bufferManager);
+            } else if (t == LogType.UPDATE_PAGE || t == LogType.UNDO_UPDATE_PAGE
+                    || t == LogType.UNDO_ALLOC_PAGE || t == LogType.FREE_PAGE) {
+                long pageNum = r.getPageNum().get();
+                if (dirtyPageTable.containsKey(pageNum) && r.getLSN() >= dirtyPageTable.get(pageNum)) {
+                    Page page = bufferManager.fetchPage(new DummyLockContext(), pageNum);
+                    try {
+                        if (page.getPageLSN() < r.getLSN()) {
+                            r.redo(this, diskSpaceManager, bufferManager);
+                        }
+                    } finally {
+                        page.unpin();
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -554,8 +691,35 @@ public class ARIESRecoveryManager implements RecoveryManager {
      *   and remove from transaction table.
      */
     void restartUndo() {
-        // TODO(proj5): implement
-        return;
+        PriorityQueue<Pair<Long, Long>> pq = new PriorityQueue<>(new PairFirstReverseComparator<>());
+        for (Map.Entry<Long, TransactionTableEntry> e : transactionTable.entrySet()) {
+            if (e.getValue().transaction.getStatus() == Transaction.Status.RECOVERY_ABORTING) {
+                pq.add(new Pair<>(e.getValue().lastLSN, e.getKey()));
+            }
+        }
+        while (!pq.isEmpty()) {
+            Pair<Long, Long> p = pq.poll();
+            long lsn = p.getFirst();
+            long txNum = p.getSecond();
+            TransactionTableEntry entry = transactionTable.get(txNum);
+            LogRecord r = logManager.fetchLogRecord(lsn);
+            if (r.isUndoable()) {
+                LogRecord clr = r.undo(entry.lastLSN);
+                long clrLSN = logManager.appendToLog(clr);
+                entry.lastLSN = clrLSN;
+                clr.redo(this, diskSpaceManager, bufferManager);
+            }
+            long nextLSN = r.getUndoNextLSN().orElse(r.getPrevLSN().orElse(0L));
+            if (nextLSN == 0L) {
+                entry.transaction.cleanup();
+                entry.transaction.setStatus(Transaction.Status.COMPLETE);
+                transactionTable.remove(txNum);
+                LogRecord endRec = new EndTransactionLogRecord(txNum, entry.lastLSN);
+                entry.lastLSN = logManager.appendToLog(endRec);
+            } else {
+                pq.add(new Pair<>(nextLSN, txNum));
+            }
+        }
     }
 
     /**

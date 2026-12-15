@@ -934,7 +934,26 @@ public class Database implements AutoCloseable {
         @Override
         public void close() {
             try {
-                // TODO(proj4_part2)
+                List<Lock> locks = new ArrayList<>(lockManager.getLocks(this));
+                while (!locks.isEmpty()) {
+                    boolean progressed = false;
+                    Iterator<Lock> it = locks.iterator();
+                    while (it.hasNext()) {
+                        Lock lock = it.next();
+                        LockContext ctx = LockContext.fromResourceName(lockManager, lock.name);
+                        if (ctx.getNumChildren(this) == 0) {
+                            ctx.release(this);
+                            it.remove();
+                            progressed = true;
+                        }
+                    }
+                    if (!progressed) {
+                        for (Lock lock : locks) {
+                            lockManager.release(this, lock.name);
+                        }
+                        break;
+                    }
+                }
                 return;
             } catch (Exception e) {
                 // There's a chance an error message from your release phase
