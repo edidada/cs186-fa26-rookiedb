@@ -575,9 +575,20 @@ public class QueryPlan {
      */
     public QueryOperator minCostSingleAccess(String table) {
         QueryOperator minOp = new SequentialScanOperator(this.transaction, table);
-
-        // TODO(proj3_part2): implement
-        return minOp;
+        int minCost = minOp.estimateIOCost();
+        int bestIndexPred = -1;
+        for (int idx : getEligibleIndexColumns(table)) {
+            SelectPredicate p = this.selectPredicates.get(idx);
+            QueryOperator indexOp = new IndexScanOperator(
+                    this.transaction, table, p.column, p.operator, p.value);
+            int cost = indexOp.estimateIOCost();
+            if (cost < minCost) {
+                minCost = cost;
+                minOp = indexOp;
+                bestIndexPred = idx;
+            }
+        }
+        return addEligibleSelections(minOp, bestIndexPred);
     }
 
     // Task 6: Join Selection //////////////////////////////////////////////////
@@ -630,22 +641,34 @@ public class QueryPlan {
             Map<Set<String>, QueryOperator> prevMap,
             Map<Set<String>, QueryOperator> pass1Map) {
         Map<Set<String>, QueryOperator> result = new HashMap<>();
-        // TODO(proj3_part2): implement
-        // We provide a basic description of the logic you have to implement:
-        // For each set of tables in prevMap
-        //   For each join predicate listed in this.joinPredicates
-        //      Get the left side and the right side of the predicate (table name and column)
-        //
-        //      Case 1: The set contains left table but not right, use pass1Map
-        //              to fetch an operator to access the rightTable
-        //      Case 2: The set contains right table but not left, use pass1Map
-        //              to fetch an operator to access the leftTable.
-        //      Case 3: Otherwise, skip this join predicate and continue the loop.
-        //
-        //      Using the operator from Case 1 or 2, use minCostJoinType to
-        //      calculate the cheapest join with the new table (the one you
-        //      fetched an operator for from pass1Map) and the previously joined
-        //      tables. Then, update the result map if needed.
+        for (Map.Entry<Set<String>, QueryOperator> entry : prevMap.entrySet()) {
+            Set<String> prevTables = entry.getKey();
+            QueryOperator leftOp = entry.getValue();
+            for (JoinPredicate jp : this.joinPredicates) {
+                String newTable;
+                String leftCol;
+                String rightCol;
+                if (prevTables.contains(jp.leftTable) && !prevTables.contains(jp.rightTable)) {
+                    newTable = jp.rightTable;
+                    leftCol = jp.leftColumn;
+                    rightCol = jp.rightColumn;
+                } else if (prevTables.contains(jp.rightTable) && !prevTables.contains(jp.leftTable)) {
+                    newTable = jp.leftTable;
+                    leftCol = jp.rightColumn;
+                    rightCol = jp.leftColumn;
+                } else {
+                    continue;
+                }
+                QueryOperator rightOp = pass1Map.get(Collections.singleton(newTable));
+                QueryOperator joinOp = minCostJoinType(leftOp, rightOp, leftCol, rightCol);
+                Set<String> newSet = new HashSet<>(prevTables);
+                newSet.add(newTable);
+                if (!result.containsKey(newSet)
+                        || joinOp.estimateIOCost() < result.get(newSet).estimateIOCost()) {
+                    result.put(newSet, joinOp);
+                }
+            }
+        }
         return result;
     }
 
@@ -683,19 +706,20 @@ public class QueryPlan {
      */
     public Iterator<Record> execute() {
         this.transaction.setAliasMap(this.aliases);
-        // TODO(proj3_part2): implement
-        // Pass 1: For each table, find the lowest cost QueryOperator to access
-        // the table. Construct a mapping of each table name to its lowest cost
-        // operator.
-        //
-        // Pass i: On each pass, use the results from the previous pass to find
-        // the lowest cost joins with each table from pass 1. Repeat until all
-        // tables have been joined.
-        //
-        // Set the final operator to the lowest cost operator from the last
-        // pass, add group by, project, sort and limit operators, and return an
-        // iterator over the final operator.
-        return this.executeNaive(); // TODO(proj3_part2): Replace this!
+        Map<Set<String>, QueryOperator> pass1Map = new HashMap<>();
+        for (String table : this.tableNames) {
+            pass1Map.put(Collections.singleton(table), minCostSingleAccess(table));
+        }
+        Map<Set<String>, QueryOperator> prevMap = pass1Map;
+        for (int i = 2; i <= this.tableNames.size(); i++) {
+            prevMap = minCostJoins(prevMap, pass1Map);
+        }
+        this.finalOperator = minCostOperator(prevMap);
+        this.addGroupBy();
+        this.addProject();
+        this.addSort();
+        this.addLimit();
+        return this.finalOperator.iterator();
     }
 
     // EXECUTE NAIVE ///////////////////////////////////////////////////////////

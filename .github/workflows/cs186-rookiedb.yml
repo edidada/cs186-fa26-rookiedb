@@ -35,9 +35,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p results
-          PROJ="${{ github.event.inputs.proj || '2' }}"
+          PROJ="${{ github.event.inputs.proj || '23' }}"
           if [ "$PROJ" = "all" ]; then
             for p in 2 3 4 5; do
+              echo "=== Running Proj${p}Tests ==="
+              mvn -B test -Dproj="${p}" | tee "results/proj${p}-mvn.log"
+            done
+          elif [ "$PROJ" = "23" ]; then
+            for p in 2 3; do
               echo "=== Running Proj${p}Tests ==="
               mvn -B test -Dproj="${p}" | tee "results/proj${p}-mvn.log"
             done

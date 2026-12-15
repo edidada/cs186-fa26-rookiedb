@@ -86,8 +86,12 @@ public class SortOperator extends QueryOperator {
      * iterator
      */
     public Run sortRun(Iterator<Record> records) {
-        // TODO(proj3_part1): implement
-        return null;
+        List<Record> list = new ArrayList<>();
+        while (records.hasNext()) {
+            list.add(records.next());
+        }
+        list.sort(this.comparator);
+        return makeRun(list);
     }
 
     /**
@@ -107,8 +111,25 @@ public class SortOperator extends QueryOperator {
      */
     public Run mergeSortedRuns(List<Run> runs) {
         assert (runs.size() <= this.numBuffers - 1);
-        // TODO(proj3_part1): implement
-        return null;
+        PriorityQueue<Pair<Record, Integer>> pq = new PriorityQueue<>(new RecordPairComparator());
+        List<Iterator<Record>> iters = new ArrayList<>(runs.size());
+        for (int i = 0; i < runs.size(); i++) {
+            Iterator<Record> it = runs.get(i).iterator();
+            iters.add(it);
+            if (it.hasNext()) {
+                pq.add(new Pair<>(it.next(), i));
+            }
+        }
+        Run merged = makeRun();
+        while (!pq.isEmpty()) {
+            Pair<Record, Integer> smallest = pq.poll();
+            merged.add(smallest.getFirst());
+            int idx = smallest.getSecond();
+            if (iters.get(idx).hasNext()) {
+                pq.add(new Pair<>(iters.get(idx).next(), idx));
+            }
+        }
+        return merged;
     }
 
     /**
@@ -132,8 +153,12 @@ public class SortOperator extends QueryOperator {
      * @return a list of sorted runs obtained by merging the input runs
      */
     public List<Run> mergePass(List<Run> runs) {
-        // TODO(proj3_part1): implement
-        return Collections.emptyList();
+        List<Run> result = new ArrayList<>();
+        int step = this.numBuffers - 1;
+        for (int i = 0; i < runs.size(); i += step) {
+            result.add(mergeSortedRuns(runs.subList(i, Math.min(i + step, runs.size()))));
+        }
+        return result;
     }
 
     /**
@@ -148,8 +173,19 @@ public class SortOperator extends QueryOperator {
         // Iterator over the records of the relation we want to sort
         Iterator<Record> sourceIterator = getSource().iterator();
 
-        // TODO(proj3_part1): implement
-        return makeRun(); // TODO(proj3_part1): replace this!
+        List<Run> runs = new ArrayList<>();
+        while (sourceIterator.hasNext()) {
+            BacktrackingIterator<Record> block = QueryOperator.getBlockIterator(
+                    sourceIterator, getSchema(), this.numBuffers);
+            runs.add(sortRun(block));
+        }
+        if (runs.isEmpty()) {
+            return makeRun();
+        }
+        while (runs.size() > 1) {
+            runs = mergePass(runs);
+        }
+        return runs.get(0);
     }
 
     /**

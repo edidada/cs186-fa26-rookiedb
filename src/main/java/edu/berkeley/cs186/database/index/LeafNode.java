@@ -406,12 +406,24 @@ class LeafNode extends BPlusNode {
      */
     public static LeafNode fromBytes(BPlusTreeMetadata metadata, BufferManager bufferManager,
                                      LockContext treeContext, long pageNum) {
-        // TODO(proj2): implement
-        // Note: LeafNode has two constructors. To implement fromBytes be sure to
-        // use the constructor that reuses an existing page instead of fetching a
-        // brand new one.
-
-        return null;
+        Page page = bufferManager.fetchPage(treeContext, pageNum);
+        try {
+            Buffer buf = page.getBuffer();
+            byte nodeType = buf.get();
+            assert (nodeType == (byte) 1);
+            long rightSib = buf.getLong();
+            Optional<Long> rightSibling = rightSib == -1 ? Optional.empty() : Optional.of(rightSib);
+            int numKeys = buf.getInt();
+            List<DataBox> keys = new ArrayList<>(numKeys);
+            List<RecordId> rids = new ArrayList<>(numKeys);
+            for (int i = 0; i < numKeys; ++i) {
+                keys.add(DataBox.fromBytes(buf, metadata.getKeySchema()));
+                rids.add(RecordId.fromBytes(buf));
+            }
+            return new LeafNode(metadata, bufferManager, page, keys, rids, rightSibling, treeContext);
+        } finally {
+            page.unpin();
+        }
     }
 
     // Builtins ////////////////////////////////////////////////////////////////

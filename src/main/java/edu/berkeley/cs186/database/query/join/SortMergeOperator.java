@@ -139,8 +139,46 @@ public class SortMergeOperator extends JoinOperator {
          * or null if there are no more records to join.
          */
         private Record fetchNextRecord() {
-            // TODO(proj3_part1): implement
-            return null;
+            if (leftRecord == null) return null;
+            while (true) {
+                if (!marked) {
+                    if (rightRecord == null) return null;
+                    while (compare(leftRecord, rightRecord) < 0) {
+                        if (!leftIterator.hasNext()) {
+                            leftRecord = null;
+                            return null;
+                        }
+                        leftRecord = leftIterator.next();
+                    }
+                    while (compare(leftRecord, rightRecord) > 0) {
+                        if (!rightIterator.hasNext()) {
+                            rightRecord = null;
+                            return null;
+                        }
+                        rightRecord = rightIterator.next();
+                    }
+                    if (compare(leftRecord, rightRecord) == 0) {
+                        rightIterator.markPrev();
+                        marked = true;
+                    }
+                }
+                if (marked) {
+                    if (rightRecord != null && compare(leftRecord, rightRecord) == 0) {
+                        Record result = leftRecord.concat(rightRecord);
+                        rightRecord = rightIterator.hasNext() ? rightIterator.next() : null;
+                        return result;
+                    } else {
+                        rightIterator.reset();
+                        rightRecord = rightIterator.hasNext() ? rightIterator.next() : null;
+                        if (!leftIterator.hasNext()) {
+                            leftRecord = null;
+                            return null;
+                        }
+                        leftRecord = leftIterator.next();
+                        marked = false;
+                    }
+                }
+            }
         }
 
         @Override
