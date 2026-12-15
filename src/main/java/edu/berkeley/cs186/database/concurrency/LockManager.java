@@ -58,8 +58,12 @@ public class LockManager {
          * the resource.
          */
         public boolean checkCompatible(LockType lockType, long except) {
-            // TODO(proj4_part1): implement
-            return false;
+            for (Lock l : locks) {
+                if (l.transactionNum != except && !LockType.compatible(l.lockType, lockType)) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         /**
@@ -68,8 +72,22 @@ public class LockManager {
          * lock.
          */
         public void grantOrUpdateLock(Lock lock) {
-            // TODO(proj4_part1): implement
-            return;
+            List<Lock> txLocks = transactionLocks.computeIfAbsent(lock.transactionNum, k -> new ArrayList<>());
+            for (int i = 0; i < locks.size(); i++) {
+                if (locks.get(i).transactionNum.equals(lock.transactionNum)) {
+                    locks.set(i, lock);
+                    for (int j = 0; j < txLocks.size(); j++) {
+                        if (txLocks.get(j).name.equals(lock.name)) {
+                            txLocks.set(j, lock);
+                            return;
+                        }
+                    }
+                    txLocks.add(lock);
+                    return;
+                }
+            }
+            locks.add(lock);
+            txLocks.add(lock);
         }
 
         /**
@@ -77,8 +95,15 @@ public class LockManager {
          * lock has been granted before.
          */
         public void releaseLock(Lock lock) {
-            // TODO(proj4_part1): implement
-            return;
+            locks.remove(lock);
+            List<Lock> txLocks = transactionLocks.get(lock.transactionNum);
+            if (txLocks != null) {
+                txLocks.remove(lock);
+                if (txLocks.isEmpty()) {
+                    transactionLocks.remove(lock.transactionNum);
+                }
+            }
+            processQueue();
         }
 
         /**
@@ -86,8 +111,11 @@ public class LockManager {
          * the end otherwise.
          */
         public void addToQueue(LockRequest request, boolean addFront) {
-            // TODO(proj4_part1): implement
-            return;
+            if (addFront) {
+                waitingQueue.addFirst(request);
+            } else {
+                waitingQueue.addLast(request);
+            }
         }
 
         /**
@@ -96,17 +124,32 @@ public class LockManager {
          * granted, the transaction that made the request can be unblocked.
          */
         private void processQueue() {
-            Iterator<LockRequest> requests = waitingQueue.iterator();
-
-            // TODO(proj4_part1): implement
-            return;
+            while (!waitingQueue.isEmpty()) {
+                LockRequest req = waitingQueue.peekFirst();
+                if (checkCompatible(req.lock.lockType, req.transaction.getTransNum())) {
+                    waitingQueue.pollFirst();
+                    grantOrUpdateLock(req.lock);
+                    for (Lock rel : req.releasedLocks) {
+                        if (!rel.name.equals(req.lock.name)) {
+                            getResourceEntry(rel.name).releaseLock(rel);
+                        }
+                    }
+                    req.transaction.unblock();
+                } else {
+                    break;
+                }
+            }
         }
 
         /**
          * Gets the type of lock `transaction` has on this resource.
          */
         public LockType getTransactionLockType(long transaction) {
-            // TODO(proj4_part1): implement
+            for (Lock l : locks) {
+                if (l.transactionNum == transaction) {
+                    return l.lockType;
+                }
+            }
             return LockType.NL;
         }
 
@@ -155,13 +198,34 @@ public class LockManager {
     public void acquireAndRelease(TransactionContext transaction, ResourceName name,
                                   LockType lockType, List<ResourceName> releaseNames)
             throws DuplicateLockRequestException, NoLockHeldException {
-        // TODO(proj4_part1): implement
-        // You may modify any part of this method. You are not required to keep
-        // all your code within the given synchronized block and are allowed to
-        // move the synchronized block elsewhere if you wish.
         boolean shouldBlock = false;
         synchronized (this) {
-            
+            long txNum = transaction.getTransNum();
+            ResourceEntry entry = getResourceEntry(name);
+            if (entry.getTransactionLockType(txNum) != LockType.NL && !releaseNames.contains(name)) {
+                throw new DuplicateLockRequestException("Lock already held on " + name);
+            }
+            List<Lock> releasedLocks = new ArrayList<>();
+            for (ResourceName rn : releaseNames) {
+                LockType lt = getResourceEntry(rn).getTransactionLockType(txNum);
+                if (lt == LockType.NL) {
+                    throw new NoLockHeldException("No lock held on " + rn);
+                }
+                releasedLocks.add(new Lock(rn, lt, txNum));
+            }
+            Lock newLock = new Lock(name, lockType, txNum);
+            if (entry.checkCompatible(lockType, txNum)) {
+                entry.grantOrUpdateLock(newLock);
+                for (Lock rel : releasedLocks) {
+                    if (!rel.name.equals(name)) {
+                        getResourceEntry(rel.name).releaseLock(rel);
+                    }
+                }
+            } else {
+                shouldBlock = true;
+                transaction.prepareBlock();
+                entry.addToQueue(new LockRequest(transaction, newLock, releasedLocks), true);
+            }
         }
         if (shouldBlock) {
             transaction.block();
@@ -181,13 +245,21 @@ public class LockManager {
      */
     public void acquire(TransactionContext transaction, ResourceName name,
                         LockType lockType) throws DuplicateLockRequestException {
-        // TODO(proj4_part1): implement
-        // You may modify any part of this method. You are not required to keep all your
-        // code within the given synchronized block and are allowed to move the
-        // synchronized block elsewhere if you wish.
         boolean shouldBlock = false;
         synchronized (this) {
-            
+            long txNum = transaction.getTransNum();
+            ResourceEntry entry = getResourceEntry(name);
+            if (entry.getTransactionLockType(txNum) != LockType.NL) {
+                throw new DuplicateLockRequestException("Lock already held on " + name);
+            }
+            Lock newLock = new Lock(name, lockType, txNum);
+            if (entry.waitingQueue.isEmpty() && entry.checkCompatible(lockType, txNum)) {
+                entry.grantOrUpdateLock(newLock);
+            } else {
+                shouldBlock = true;
+                transaction.prepareBlock();
+                entry.addToQueue(new LockRequest(transaction, newLock), false);
+            }
         }
         if (shouldBlock) {
             transaction.block();
@@ -206,10 +278,14 @@ public class LockManager {
      */
     public void release(TransactionContext transaction, ResourceName name)
             throws NoLockHeldException {
-        // TODO(proj4_part1): implement
-        // You may modify any part of this method.
         synchronized (this) {
-            
+            long txNum = transaction.getTransNum();
+            ResourceEntry entry = getResourceEntry(name);
+            LockType lt = entry.getTransactionLockType(txNum);
+            if (lt == LockType.NL) {
+                throw new NoLockHeldException("No lock held on " + name);
+            }
+            entry.releaseLock(new Lock(name, lt, txNum));
         }
     }
 
@@ -237,11 +313,28 @@ public class LockManager {
     public void promote(TransactionContext transaction, ResourceName name,
                         LockType newLockType)
             throws DuplicateLockRequestException, NoLockHeldException, InvalidLockException {
-        // TODO(proj4_part1): implement
-        // You may modify any part of this method.
         boolean shouldBlock = false;
         synchronized (this) {
-            
+            long txNum = transaction.getTransNum();
+            ResourceEntry entry = getResourceEntry(name);
+            LockType cur = entry.getTransactionLockType(txNum);
+            if (cur == LockType.NL) {
+                throw new NoLockHeldException("No lock held on " + name);
+            }
+            if (cur == newLockType) {
+                throw new DuplicateLockRequestException("Lock of type " + newLockType + " already held on " + name);
+            }
+            if (!LockType.substitutable(newLockType, cur)) {
+                throw new InvalidLockException("Cannot promote from " + cur + " to " + newLockType);
+            }
+            Lock newLock = new Lock(name, newLockType, txNum);
+            if (entry.checkCompatible(newLockType, txNum)) {
+                entry.grantOrUpdateLock(newLock);
+            } else {
+                shouldBlock = true;
+                transaction.prepareBlock();
+                entry.addToQueue(new LockRequest(transaction, newLock), true);
+            }
         }
         if (shouldBlock) {
             transaction.block();
@@ -253,9 +346,8 @@ public class LockManager {
      * held.
      */
     public synchronized LockType getLockType(TransactionContext transaction, ResourceName name) {
-        // TODO(proj4_part1): implement
         ResourceEntry resourceEntry = getResourceEntry(name);
-        return LockType.NL;
+        return resourceEntry.getTransactionLockType(transaction.getTransNum());
     }
 
     /**

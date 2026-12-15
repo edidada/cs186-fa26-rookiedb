@@ -21,8 +21,11 @@ public enum LockType {
         if (a == null || b == null) {
             throw new NullPointerException("null lock type");
         }
-        // TODO(proj4_part1): implement
-
+        if (a == NL || b == NL) return true;
+        if (a == X || b == X) return false;
+        if (a == IS || b == IS) return true;
+        if (a == IX && b == IX) return true;
+        if (a == S && b == S) return true;
         return false;
     }
 
@@ -53,9 +56,13 @@ public enum LockType {
         if (parentLockType == null || childLockType == null) {
             throw new NullPointerException("null lock type");
         }
-        // TODO(proj4_part1): implement
-
-        return false;
+        if (childLockType == NL) return true;
+        switch (parentLockType) {
+        case IS: return childLockType == IS || childLockType == S;
+        case IX: return true;
+        case SIX: return childLockType == IX || childLockType == X;
+        default: return false;
+        }
     }
 
     /**
@@ -68,9 +75,13 @@ public enum LockType {
         if (required == null || substitute == null) {
             throw new NullPointerException("null lock type");
         }
-        // TODO(proj4_part1): implement
-
-        return false;
+        if (required == NL || substitute == required) return true;
+        switch (substitute) {
+        case IX: return required == IS;
+        case SIX: return required == IS || required == IX || required == S;
+        case X: return required == S;
+        default: return false;
+        }
     }
 
     /**

@@ -41,9 +41,45 @@ public class LockUtil {
         LockType effectiveLockType = lockContext.getEffectiveLockType(transaction);
         LockType explicitLockType = lockContext.getExplicitLockType(transaction);
 
-        // TODO(proj4_part2): implement
-        return;
+        if (requestType == LockType.NL) return;
+        if (LockType.substitutable(effectiveLockType, requestType)) return;
+
+        if (explicitLockType == LockType.IX && requestType == LockType.S) {
+            lockContext.promote(transaction, LockType.SIX);
+            return;
+        }
+
+        if (explicitLockType.isIntent()) {
+            if (requestType == LockType.X) {
+                ensureAncestorLocks(transaction, parentContext, LockType.IX);
+            }
+            lockContext.escalate(transaction);
+            if (requestType == LockType.X && lockContext.getExplicitLockType(transaction) != LockType.X) {
+                lockContext.promote(transaction, LockType.X);
+            }
+            return;
+        }
+
+        ensureAncestorLocks(transaction, parentContext, LockType.parentLock(requestType));
+        if (explicitLockType == LockType.NL) {
+            lockContext.acquire(transaction, requestType);
+        } else {
+            lockContext.promote(transaction, requestType);
+        }
     }
 
-    // TODO(proj4_part2) add any helper methods you want
+    private static void ensureAncestorLocks(TransactionContext transaction, LockContext ctx, LockType requiredIntent) {
+        if (ctx == null) return;
+        ensureAncestorLocks(transaction, ctx.parentContext(), requiredIntent);
+        LockType cur = ctx.getExplicitLockType(transaction);
+        if (cur == LockType.NL) {
+            ctx.acquire(transaction, requiredIntent);
+        } else if (!LockType.substitutable(cur, requiredIntent)) {
+            if (cur == LockType.S && requiredIntent == LockType.IX) {
+                ctx.promote(transaction, LockType.SIX);
+            } else {
+                ctx.promote(transaction, requiredIntent);
+            }
+        }
+    }
 }

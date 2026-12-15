@@ -95,9 +95,25 @@ public class LockContext {
      */
     public void acquire(TransactionContext transaction, LockType lockType)
             throws InvalidLockException, DuplicateLockRequestException {
-        // TODO(proj4_part2): implement
-
-        return;
+        if (readonly) {
+            throw new UnsupportedOperationException("LockContext is readonly");
+        }
+        if (lockType == LockType.NL) {
+            throw new InvalidLockException("Cannot acquire NL lock");
+        }
+        if (parent != null) {
+            LockType parentType = parent.getExplicitLockType(transaction);
+            if (!LockType.canBeParentLock(parentType, lockType)) {
+                throw new InvalidLockException("Parent lock " + parentType + " cannot be parent of " + lockType);
+            }
+            if ((lockType == LockType.S || lockType == LockType.IS) && hasSIXAncestor(transaction)) {
+                throw new InvalidLockException("Cannot acquire " + lockType + " with SIX ancestor");
+            }
+        }
+        lockman.acquire(transaction, name, lockType);
+        if (parent != null) {
+            parent.numChildLocks.merge(transaction.getTransNum(), 1, Integer::sum);
+        }
     }
 
     /**
@@ -113,9 +129,16 @@ public class LockContext {
      */
     public void release(TransactionContext transaction)
             throws NoLockHeldException, InvalidLockException {
-        // TODO(proj4_part2): implement
-
-        return;
+        if (readonly) {
+            throw new UnsupportedOperationException("LockContext is readonly");
+        }
+        if (getNumChildren(transaction) > 0) {
+            throw new InvalidLockException("Cannot release lock while child locks are held");
+        }
+        lockman.release(transaction, name);
+        if (parent != null) {
+            parent.numChildLocks.merge(transaction.getTransNum(), -1, Integer::sum);
+        }
     }
 
     /**
@@ -139,9 +162,45 @@ public class LockContext {
      */
     public void promote(TransactionContext transaction, LockType newLockType)
             throws DuplicateLockRequestException, NoLockHeldException, InvalidLockException {
-        // TODO(proj4_part2): implement
-
-        return;
+        if (readonly) {
+            throw new UnsupportedOperationException("LockContext is readonly");
+        }
+        if (newLockType == LockType.NL) {
+            throw new InvalidLockException("Cannot promote to NL");
+        }
+        if (parent != null) {
+            LockType parentType = parent.getExplicitLockType(transaction);
+            if (!LockType.canBeParentLock(parentType, newLockType)) {
+                throw new InvalidLockException("Parent lock " + parentType + " cannot be parent of " + newLockType);
+            }
+            if (newLockType == LockType.SIX && hasSIXAncestor(transaction)) {
+                throw new InvalidLockException("Cannot promote to SIX with SIX ancestor");
+            }
+        }
+        if (newLockType == LockType.SIX) {
+            LockType cur = getExplicitLockType(transaction);
+            if (cur == LockType.NL) {
+                throw new NoLockHeldException("No lock held on " + name);
+            }
+            if (cur == LockType.SIX) {
+                throw new DuplicateLockRequestException("SIX already held on " + name);
+            }
+            if (cur != LockType.IS && cur != LockType.IX && cur != LockType.S) {
+                throw new InvalidLockException("Cannot promote from " + cur + " to SIX");
+            }
+            List<ResourceName> sisDesc = sisDescendants(transaction);
+            List<ResourceName> toRelease = new ArrayList<>(sisDesc);
+            toRelease.add(name);
+            lockman.acquireAndRelease(transaction, name, LockType.SIX, toRelease);
+            for (ResourceName rn : sisDesc) {
+                LockContext ctx = fromResourceName(lockman, rn);
+                if (ctx.parent != null) {
+                    ctx.parent.numChildLocks.merge(transaction.getTransNum(), -1, Integer::sum);
+                }
+            }
+        } else {
+            lockman.promote(transaction, name, newLockType);
+        }
     }
 
     /**
@@ -178,9 +237,36 @@ public class LockContext {
      * @throws UnsupportedOperationException if context is readonly
      */
     public void escalate(TransactionContext transaction) throws NoLockHeldException {
-        // TODO(proj4_part2): implement
-
-        return;
+        if (readonly) {
+            throw new UnsupportedOperationException("LockContext is readonly");
+        }
+        LockType cur = getExplicitLockType(transaction);
+        if (cur == LockType.NL) {
+            throw new NoLockHeldException("No lock held on " + name);
+        }
+        List<ResourceName> descNames = new ArrayList<>();
+        boolean needX = (cur == LockType.IX || cur == LockType.SIX || cur == LockType.X);
+        for (Lock l : lockman.getLocks(transaction)) {
+            if (l.name.isDescendantOf(this.name)) {
+                descNames.add(l.name);
+                if (l.lockType == LockType.X || l.lockType == LockType.IX || l.lockType == LockType.SIX) {
+                    needX = true;
+                }
+            }
+        }
+        LockType target = needX ? LockType.X : LockType.S;
+        if (cur == target && descNames.isEmpty()) {
+            return;
+        }
+        List<ResourceName> toRelease = new ArrayList<>(descNames);
+        toRelease.add(this.name);
+        lockman.acquireAndRelease(transaction, this.name, target, toRelease);
+        for (ResourceName rn : descNames) {
+            LockContext ctx = fromResourceName(lockman, rn);
+            if (ctx.parent != null) {
+                ctx.parent.numChildLocks.merge(transaction.getTransNum(), -1, Integer::sum);
+            }
+        }
     }
 
     /**
@@ -189,8 +275,7 @@ public class LockContext {
      */
     public LockType getExplicitLockType(TransactionContext transaction) {
         if (transaction == null) return LockType.NL;
-        // TODO(proj4_part2): implement
-        return LockType.NL;
+        return lockman.getLockType(transaction, name);
     }
 
     /**
@@ -201,8 +286,23 @@ public class LockContext {
      */
     public LockType getEffectiveLockType(TransactionContext transaction) {
         if (transaction == null) return LockType.NL;
-        // TODO(proj4_part2): implement
-        return LockType.NL;
+        LockType explicit = getExplicitLockType(transaction);
+        if (explicit == LockType.X || explicit == LockType.S) {
+            return explicit;
+        }
+        LockType effective = (explicit == LockType.SIX) ? LockType.S : LockType.NL;
+        LockContext cur = parent;
+        while (cur != null) {
+            LockType anc = cur.getExplicitLockType(transaction);
+            if (anc == LockType.X) {
+                return LockType.X;
+            }
+            if (anc == LockType.S || anc == LockType.SIX) {
+                effective = LockType.S;
+            }
+            cur = cur.parent;
+        }
+        return effective;
     }
 
     /**
@@ -212,7 +312,13 @@ public class LockContext {
      * @return true if holds a SIX at an ancestor, false if not
      */
     private boolean hasSIXAncestor(TransactionContext transaction) {
-        // TODO(proj4_part2): implement
+        LockContext cur = parent;
+        while (cur != null) {
+            if (cur.getExplicitLockType(transaction) == LockType.SIX) {
+                return true;
+            }
+            cur = cur.parent;
+        }
         return false;
     }
 
@@ -224,8 +330,13 @@ public class LockContext {
      * holds an S or IS lock.
      */
     private List<ResourceName> sisDescendants(TransactionContext transaction) {
-        // TODO(proj4_part2): implement
-        return new ArrayList<>();
+        List<ResourceName> result = new ArrayList<>();
+        for (Lock l : lockman.getLocks(transaction)) {
+            if (l.name.isDescendantOf(this.name) && (l.lockType == LockType.S || l.lockType == LockType.IS)) {
+                result.add(l.name);
+            }
+        }
+        return result;
     }
 
     /**
