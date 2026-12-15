@@ -145,9 +145,7 @@ public class BPlusTree {
         // TODO(proj4_integration): Update the following line
         LockUtil.ensureSufficientLockHeld(lockContext, LockType.NL);
 
-        // TODO(proj2): implement
-
-        return Optional.empty();
+        return root.get(key).getKey(key);
     }
 
     /**
@@ -201,9 +199,7 @@ public class BPlusTree {
         // TODO(proj4_integration): Update the following line
         LockUtil.ensureSufficientLockHeld(lockContext, LockType.NL);
 
-        // TODO(proj2): Return a BPlusTreeIterator.
-
-        return Collections.emptyIterator();
+        return new BPlusTreeIterator(root.getLeftmostLeaf(), Optional.empty());
     }
 
     /**
@@ -234,9 +230,7 @@ public class BPlusTree {
         // TODO(proj4_integration): Update the following line
         LockUtil.ensureSufficientLockHeld(lockContext, LockType.NL);
 
-        // TODO(proj2): Return a BPlusTreeIterator.
-
-        return Collections.emptyIterator();
+        return new BPlusTreeIterator(root.get(key), Optional.of(key));
     }
 
     /**
@@ -253,12 +247,16 @@ public class BPlusTree {
         // TODO(proj4_integration): Update the following line
         LockUtil.ensureSufficientLockHeld(lockContext, LockType.NL);
 
-        // TODO(proj2): implement
-        // Note: You should NOT update the root variable directly.
-        // Use the provided updateRoot() helper method to change
-        // the tree's root if the old root splits.
-
-        return;
+        Optional<Pair<DataBox, Long>> split = root.put(key, rid);
+        if (split.isPresent()) {
+            List<DataBox> newKeys = new ArrayList<>();
+            newKeys.add(split.get().getFirst());
+            List<Long> newChildren = new ArrayList<>();
+            newChildren.add(root.getPage().getPageNum());
+            newChildren.add(split.get().getSecond());
+            InnerNode newRoot = new InnerNode(metadata, bufferManager, newKeys, newChildren, lockContext);
+            updateRoot(newRoot);
+        }
     }
 
     /**
@@ -284,12 +282,21 @@ public class BPlusTree {
         // TODO(proj4_integration): Update the following line
         LockUtil.ensureSufficientLockHeld(lockContext, LockType.NL);
 
-        // TODO(proj2): implement
-        // Note: You should NOT update the root variable directly.
-        // Use the provided updateRoot() helper method to change
-        // the tree's root if the old root splits.
-
-        return;
+        if (root.getLeftmostLeaf().scanAll().hasNext()) {
+            throw new BPlusTreeException("Cannot bulkLoad into a non-empty tree");
+        }
+        while (data.hasNext()) {
+            Optional<Pair<DataBox, Long>> split = root.bulkLoad(data, fillFactor);
+            if (split.isPresent()) {
+                List<DataBox> newKeys = new ArrayList<>();
+                newKeys.add(split.get().getFirst());
+                List<Long> newChildren = new ArrayList<>();
+                newChildren.add(root.getPage().getPageNum());
+                newChildren.add(split.get().getSecond());
+                InnerNode newRoot = new InnerNode(metadata, bufferManager, newKeys, newChildren, lockContext);
+                updateRoot(newRoot);
+            }
+        }
     }
 
     /**
@@ -308,9 +315,7 @@ public class BPlusTree {
         // TODO(proj4_integration): Update the following line
         LockUtil.ensureSufficientLockHeld(lockContext, LockType.NL);
 
-        // TODO(proj2): implement
-
-        return;
+        root.remove(key);
     }
 
     // Helpers /////////////////////////////////////////////////////////////////
@@ -422,20 +427,39 @@ public class BPlusTree {
 
     // Iterator ////////////////////////////////////////////////////////////////
     private class BPlusTreeIterator implements Iterator<RecordId> {
-        // TODO(proj2): Add whatever fields and constructors you want here.
+        private LeafNode curLeaf;
+        private Iterator<RecordId> curIter;
+
+        BPlusTreeIterator(LeafNode startLeaf, Optional<DataBox> startKey) {
+            this.curLeaf = startLeaf;
+            this.curIter = startKey.isPresent() ? startLeaf.scanGreaterEqual(startKey.get()) : startLeaf.scanAll();
+            advanceIfNeeded();
+        }
+
+        private void advanceIfNeeded() {
+            while (!curIter.hasNext()) {
+                Optional<LeafNode> nextLeaf = curLeaf.getRightSibling();
+                if (!nextLeaf.isPresent()) {
+                    break;
+                }
+                curLeaf = nextLeaf.get();
+                curIter = curLeaf.scanAll();
+            }
+        }
 
         @Override
         public boolean hasNext() {
-            // TODO(proj2): implement
-
-            return false;
+            return curIter.hasNext();
         }
 
         @Override
         public RecordId next() {
-            // TODO(proj2): implement
-
-            throw new NoSuchElementException();
+            if (!hasNext()) {
+                throw new NoSuchElementException();
+            }
+            RecordId rid = curIter.next();
+            advanceIfNeeded();
+            return rid;
         }
     }
 }

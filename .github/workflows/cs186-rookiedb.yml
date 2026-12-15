@@ -1,0 +1,56 @@
+name: CS186 RookieDB Tests
+
+on:
+  push:
+    branches: [ "edidada/cs186-labs" ]
+  workflow_dispatch:
+    inputs:
+      proj:
+        description: "Maven -Dproj value (e.g. 2, 3, 4, 5, or all)"
+        required: false
+        default: "2"
+
+jobs:
+  test-rookiedb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "8"
+          cache: maven
+
+      - name: Verify original tests untouched
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code origin/main -- src/test/
+
+      - name: Run Maven test suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          PROJ="${{ github.event.inputs.proj || '2' }}"
+          if [ "$PROJ" = "all" ]; then
+            for p in 2 3 4 5; do
+              echo "=== Running Proj${p}Tests ==="
+              mvn -B test -Dproj="${p}" | tee "results/proj${p}-mvn.log"
+            done
+          else
+            echo "=== Running Proj${PROJ}Tests ==="
+            mvn -B test -Dproj="${PROJ}" | tee "results/proj${PROJ}-mvn.log"
+          fi
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cs186-rookiedb-results
+          path: |
+            results/
+            target/surefire-reports/*.txt

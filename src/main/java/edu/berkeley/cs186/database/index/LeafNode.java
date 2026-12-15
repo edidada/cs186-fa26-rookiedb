@@ -146,42 +146,76 @@ class LeafNode extends BPlusNode {
     // See BPlusNode.get.
     @Override
     public LeafNode get(DataBox key) {
-        // TODO(proj2): implement
-
-        return null;
+        return this;
     }
 
     // See BPlusNode.getLeftmostLeaf.
     @Override
     public LeafNode getLeftmostLeaf() {
-        // TODO(proj2): implement
-
-        return null;
+        return this;
     }
 
     // See BPlusNode.put.
     @Override
     public Optional<Pair<DataBox, Long>> put(DataBox key, RecordId rid) {
-        // TODO(proj2): implement
+        int idx = InnerNode.numLessThan(key, keys);
+        if (idx < keys.size() && keys.get(idx).equals(key)) {
+            throw new BPlusTreeException("Duplicate key: " + key);
+        }
+        keys.add(idx, key);
+        rids.add(idx, rid);
 
-        return Optional.empty();
+        int d = metadata.getOrder();
+        if (keys.size() <= 2 * d) {
+            sync();
+            return Optional.empty();
+        }
+
+        List<DataBox> rightKeys = new ArrayList<>(keys.subList(d, keys.size()));
+        List<RecordId> rightRids = new ArrayList<>(rids.subList(d, rids.size()));
+        keys = new ArrayList<>(keys.subList(0, d));
+        rids = new ArrayList<>(rids.subList(0, d));
+
+        LeafNode right = new LeafNode(metadata, bufferManager, rightKeys, rightRids, rightSibling, treeContext);
+        rightSibling = Optional.of(right.getPage().getPageNum());
+        sync();
+        return Optional.of(new Pair<>(rightKeys.get(0), right.getPage().getPageNum()));
     }
 
     // See BPlusNode.bulkLoad.
     @Override
     public Optional<Pair<DataBox, Long>> bulkLoad(Iterator<Pair<DataBox, RecordId>> data,
             float fillFactor) {
-        // TODO(proj2): implement
-
-        return Optional.empty();
+        int maxFill = (int) Math.ceil(fillFactor * 2 * metadata.getOrder());
+        while (data.hasNext() && keys.size() < maxFill) {
+            Pair<DataBox, RecordId> p = data.next();
+            keys.add(p.getFirst());
+            rids.add(p.getSecond());
+        }
+        if (!data.hasNext()) {
+            sync();
+            return Optional.empty();
+        }
+        Pair<DataBox, RecordId> p = data.next();
+        List<DataBox> rightKeys = new ArrayList<>();
+        List<RecordId> rightRids = new ArrayList<>();
+        rightKeys.add(p.getFirst());
+        rightRids.add(p.getSecond());
+        LeafNode right = new LeafNode(metadata, bufferManager, rightKeys, rightRids, rightSibling, treeContext);
+        rightSibling = Optional.of(right.getPage().getPageNum());
+        sync();
+        return Optional.of(new Pair<>(p.getFirst(), right.getPage().getPageNum()));
     }
 
     // See BPlusNode.remove.
     @Override
     public void remove(DataBox key) {
-        // TODO(proj2): implement
-
-        return;
+        int idx = keys.indexOf(key);
+        if (idx != -1) {
+            keys.remove(idx);
+            rids.remove(idx);
+            sync();
+        }
     }
 
     // Iterators ///////////////////////////////////////////////////////////////

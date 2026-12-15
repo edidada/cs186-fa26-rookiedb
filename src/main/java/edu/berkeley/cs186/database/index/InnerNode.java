@@ -80,43 +80,77 @@ class InnerNode extends BPlusNode {
     // See BPlusNode.get.
     @Override
     public LeafNode get(DataBox key) {
-        // TODO(proj2): implement
-
-        return null;
+        int idx = numLessThanEqual(key, keys);
+        return getChild(idx).get(key);
     }
 
     // See BPlusNode.getLeftmostLeaf.
     @Override
     public LeafNode getLeftmostLeaf() {
         assert(children.size() > 0);
-        // TODO(proj2): implement
-
-        return null;
+        return getChild(0).getLeftmostLeaf();
     }
 
     // See BPlusNode.put.
     @Override
     public Optional<Pair<DataBox, Long>> put(DataBox key, RecordId rid) {
-        // TODO(proj2): implement
+        int idx = numLessThanEqual(key, keys);
+        Optional<Pair<DataBox, Long>> split = getChild(idx).put(key, rid);
+        if (!split.isPresent()) {
+            return Optional.empty();
+        }
+        keys.add(idx, split.get().getFirst());
+        children.add(idx + 1, split.get().getSecond());
 
-        return Optional.empty();
+        int d = metadata.getOrder();
+        if (keys.size() <= 2 * d) {
+            sync();
+            return Optional.empty();
+        }
+
+        DataBox midKey = keys.get(d);
+        List<DataBox> rightKeys = new ArrayList<>(keys.subList(d + 1, keys.size()));
+        List<Long> rightChildren = new ArrayList<>(children.subList(d + 1, children.size()));
+        keys = new ArrayList<>(keys.subList(0, d));
+        children = new ArrayList<>(children.subList(0, d + 1));
+
+        InnerNode right = new InnerNode(metadata, bufferManager, rightKeys, rightChildren, treeContext);
+        sync();
+        return Optional.of(new Pair<>(midKey, right.getPage().getPageNum()));
     }
 
     // See BPlusNode.bulkLoad.
     @Override
     public Optional<Pair<DataBox, Long>> bulkLoad(Iterator<Pair<DataBox, RecordId>> data,
             float fillFactor) {
-        // TODO(proj2): implement
-
+        int d = metadata.getOrder();
+        while (data.hasNext() && keys.size() <= 2 * d) {
+            Optional<Pair<DataBox, Long>> split = getChild(children.size() - 1).bulkLoad(data, fillFactor);
+            if (!split.isPresent()) {
+                break;
+            }
+            keys.add(split.get().getFirst());
+            children.add(split.get().getSecond());
+            if (keys.size() > 2 * d) {
+                DataBox midKey = keys.get(d);
+                List<DataBox> rightKeys = new ArrayList<>(keys.subList(d + 1, keys.size()));
+                List<Long> rightChildren = new ArrayList<>(children.subList(d + 1, children.size()));
+                keys = new ArrayList<>(keys.subList(0, d));
+                children = new ArrayList<>(children.subList(0, d + 1));
+                InnerNode right = new InnerNode(metadata, bufferManager, rightKeys, rightChildren, treeContext);
+                sync();
+                return Optional.of(new Pair<>(midKey, right.getPage().getPageNum()));
+            }
+        }
+        sync();
         return Optional.empty();
     }
 
     // See BPlusNode.remove.
     @Override
     public void remove(DataBox key) {
-        // TODO(proj2): implement
-
-        return;
+        int idx = numLessThanEqual(key, keys);
+        getChild(idx).remove(key);
     }
 
     // Helpers /////////////////////////////////////////////////////////////////
